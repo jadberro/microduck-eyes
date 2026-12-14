@@ -112,6 +112,29 @@ class BehaviourCfg:
 
 
 @dataclass
+class Gc9a01Cfg:
+    """The real panels (--display gc9a01). Pins are gpiod line names; the Radxa names them PIN_<header pin>."""
+    spi_bus: int = 3
+    spi_device: int = 0
+    speed_hz: int = 40_000_000
+    cs_left_pin: str = "PIN_24"
+    cs_right_pin: str = "PIN_15"
+    dc_pin: str = "PIN_36"
+    reset_pin: str = "PIN_22"
+    backlight_pwm: str = "fe700020.pwm"   # matched against the sysfs path of the PWM chip; "" forces GPIO
+    backlight_pin: str = "PIN_7"          # used only when there is no PWM channel
+    backlight_hz: int = 20_000
+    bgr: bool = True                      # colour order of the panel
+    invert: bool = True                   # GC9A01 IPS modules need display inversion on
+    madctl: int = 0x00                    # extra MADCTL bits (0x40 mirror x, 0x80 mirror y, 0x20 swap)
+    rotate_left: bool = False             # turn that eye's picture 180 degrees
+    rotate_right: bool = False
+    mirror: bool = False
+    fps: int = 30
+    band_bytes: int = 4000                # the two eyes take turns in bands of about this many bytes
+
+
+@dataclass
 class Config:
     panel: PanelCfg = field(default_factory=PanelCfg)
     layout: LayoutCfg = field(default_factory=LayoutCfg)
@@ -123,6 +146,7 @@ class Config:
     personality: PersonalityCfg = field(default_factory=PersonalityCfg)
     camera: CameraCfg = field(default_factory=CameraCfg)
     behaviour: BehaviourCfg = field(default_factory=BehaviourCfg)
+    gc9a01: Gc9a01Cfg = field(default_factory=Gc9a01Cfg)
 
 
 def _build(cls: type, data: dict[str, Any]) -> Any:

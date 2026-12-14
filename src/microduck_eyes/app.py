@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-import sys
+import signal
 import time
 
 from . import config as config_mod
@@ -33,6 +33,7 @@ def parse_args(argv=None):
     ap.add_argument("--pt-per-mm", type=float, help="override the detected display density (window points per mm)")
     ap.add_argument("--spacing", type=float, help="eye spacing in mm (overrides config)")
     ap.add_argument("--udp-port", type=int, default=5005, help="0 disables the UDP listener")
+    ap.add_argument("--udp-host", default="127.0.0.1", help="address the UDP listener binds to (0.0.0.0 accepts commands from the network)")
     ap.add_argument("--expression", default="neutral", choices=ORDER)
     ap.add_argument("--no-idle", action="store_true")
     ap.add_argument("--seed", type=int)
@@ -52,11 +53,15 @@ class App:
         self.cfg = config_mod.load(args.config)
         if args.spacing:
             self.cfg.layout.eye_spacing_mm = args.spacing
-        if args.display != "desktop":
-            sys.exit("the gc9a01 backend is Phase 6; only --display desktop works today")
-        from .display.desktop import DesktopDisplay
+        self.headless = args.display != "desktop"
+        if self.headless:
+            from .display.gc9a01 import Gc9a01Display
 
-        self.display = DesktopDisplay(self.cfg, zoom=args.zoom, view=args.view, pt_per_mm=args.pt_per_mm)
+            self.display = Gc9a01Display(self.cfg)
+        else:
+            from .display.desktop import DesktopDisplay
+
+            self.display = DesktopDisplay(self.cfg, zoom=args.zoom, view=args.view, pt_per_mm=args.pt_per_mm)
         self.renderers = [EyeRenderer(self.cfg, s) for s in SIDES]
         self.scenes = SceneRenderer(self.cfg)
         now = time.perf_counter()
@@ -77,7 +82,7 @@ class App:
             self._start_theme(args.theme, now)
         if args.no_idle:
             self.anim.set_idle(False, now)
-        self.udp = UdpControl(self.on_command, port=args.udp_port) if args.udp_port else None
+        self.udp = UdpControl(self.on_command, host=args.udp_host, port=args.udp_port) if args.udp_port else None
         self.running = True
         self.quantize = False
         self.fps_i = 0
@@ -96,9 +101,19 @@ class App:
         self.brightness_override = None
         self._last_frame_key = None
         self.head_pulse_until = 0.0
-        self.panel = Panel(self.display.pg, self.display.font, self._panel_tabs())
-        self.panel.visible = not args.no_panel
-        self.display.set_panel_width(Panel.WIDTH if self.panel.visible else 0)
+        if self.headless:
+            # On the robot there is no window: no control panel, no HUD, and the [gc9a01] settings apply.
+            hw = self.cfg.gc9a01
+            self.panel = None
+            self.hud = False
+            self.rotate = [hw.rotate_left, hw.rotate_right]
+            self.mirror = hw.mirror
+            self.fps_i = min(range(len(FPS_CAPS)), key=lambda i: abs(FPS_CAPS[i] - hw.fps))
+            signal.signal(signal.SIGTERM, lambda *_: setattr(self, "running", False))
+        else:
+            self.panel = Panel(self.display.pg, self.display.font, self._panel_tabs())
+            self.panel.visible = not args.no_panel
+            self.display.set_panel_width(Panel.WIDTH if self.panel.visible else 0)
 
     # ---- commands -----------------------------------------------------
     def _start_theme(self, name: str, now: float, hold=None, params=None):
@@ -290,7 +305,7 @@ class App:
             self.behaviour.set_expression_name(str(msg.get("name", "neutral")), now)
             self.pattern_i = -1
         elif cmd == "blink":
-            self.anim.blink(now)
+            self.anim.blink(now, msg.get("side"))
         elif cmd == "idle":
             self.anim.set_idle(bool(msg.get("on", True)), now)
         elif cmd == "theme":
@@ -441,6 +456,11 @@ class App:
         self._force = True
 
     def handle_events(self, timeout_ms: int):
+        if self.headless:
+            # No window events on the robot: sleep towards the next frame, in short steps so UDP
+            # commands are picked up promptly.
+            time.sleep(min(max(timeout_ms, 0), 20) / 1000.0)
+            return
         pg = self.display.pg
         events = []
         ev = pg.event.wait(timeout_ms) if timeout_ms > 0 else None
@@ -488,7 +508,7 @@ class App:
     # ---- frame --------------------------------------------------------
     def draw(self, specs, now: float):
         t0 = time.perf_counter()
-        if self.panel.visible:
+        if self.panel is not None and self.panel.visible:
             w, h = self.display.window.get_size()
             self.panel.place(w - Panel.WIDTH, 0, h)
         size = self.cfg.panel.size
@@ -539,13 +559,17 @@ class App:
                 f"render:{self.render_ms:5.2f}ms  fps:{self.fps:4.1f}  frames:{self.frames}   "
                 "1-0 expr  E cycle  T theme  Tab game  / glance  A alive  K light  N noise  arrows head  X pet  C cover  W time  O dome  Y speak  Z yawn  J camera  V view  +/- zoom  G gaps  S shot  Esc",
             ])
-        else:
+        elif not self.headless:
             self.display.set_hud([])
-        self.display.flip(draw_extra=lambda surf: self.panel.draw(surf, self.display.pg.mouse.get_pos()))
+        if self.headless:
+            self.display.flip()
+        else:
+            self.display.flip(draw_extra=lambda surf: self.panel.draw(surf, self.display.pg.mouse.get_pos()))
         self._force = False
 
     def run(self):
-        print(HELP)
+        if not self.headless:
+            print(HELP)
         timeout_ms = 0
         next_frame_at = 0.0
         while self.running:
@@ -597,7 +621,7 @@ class App:
                 wake = min(self.anim.next_wake(now), self.theme.next_wake(now), self.behaviour.next_wake(now))
                 wait = min(max(wake - now, 0.0), 0.25)
             timeout_ms = max(int(wait * 1000), 1)
-        if self.args.screenshot:
+        if self.args.screenshot and not self.headless:
             self.display.pg.image.save(self.display.window, self.args.screenshot)
         if self.udp:
             self.udp.close()
@@ -608,7 +632,10 @@ class App:
 
 def main(argv=None):
     app = App(parse_args(argv))
-    app.run()
+    try:
+        app.run()
+    except KeyboardInterrupt:
+        app.display.close()
 
 
 if __name__ == "__main__":

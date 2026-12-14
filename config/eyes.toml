@@ -81,3 +81,22 @@ morning_hour = 6
 evening_hour = 20
 night_hour = 23
 low_battery = 15.0
+
+[gc9a01]
+# The real panels, used with --display gc9a01. Pin names are gpiod line names
+# (the Radxa Zero 3W names its header pins PIN_<n>). Defaults match the BATTA head carrier.
+spi_bus = 3
+spi_device = 0
+speed_hz = 40000000
+cs_left_pin = "PIN_24"
+cs_right_pin = "PIN_15"
+dc_pin = "PIN_36"
+reset_pin = "PIN_22"
+backlight_pwm = "fe700020.pwm"   # PWM14; "" drives backlight_pin as a plain GPIO instead
+backlight_pin = "PIN_7"
+bgr = true
+invert = true
+rotate_left = false              # turn an eye's picture 180 degrees if it is mounted upside down
+rotate_right = false
+mirror = false
+fps = 30
